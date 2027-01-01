@@ -1,0 +1,8 @@
+struct LegacyTree{vector<int>feat,left,right;vector<double>th,leaf;double predict(const float*x)const{if(feat.empty())return leaf[0];int j=0;while(j>=0){double v=x[feat[j]];j=(isnan(v)||v<=th[j])?left[j]:right[j];}return leaf[-j-1];}};
+struct LegacyBooster{
+ vector<LegacyTree>t;bool logistic=false;
+ template<class T> static vector<T> vals(string s){istringstream in(s);vector<T>x;T v;while(in>>v)x.push_back(v);return x;}
+ LegacyBooster()=default;explicit LegacyBooster(const string&p){ifstream in(p);if(!in)throw runtime_error("missing "+p);string l;LegacyTree cur;bool active=false;auto flush=[&](){if(!active)return;if(cur.leaf.empty()||cur.feat.size()!=cur.th.size()||cur.feat.size()!=cur.left.size()||cur.feat.size()!=cur.right.size())throw runtime_error("tree schema");t.push_back(move(cur));cur={};};
+  while(getline(in,l)){if(l=="end of trees"){flush();active=false;break;}if(l.rfind("objective=binary",0)==0)logistic=true;if(l.rfind("Tree=",0)==0){flush();active=true;continue;}if(!active)continue;auto k=l.find('=');if(k==string::npos)continue;string key=l.substr(0,k),v=l.substr(k+1);if(key=="split_feature")cur.feat=vals<int>(v);else if(key=="left_child")cur.left=vals<int>(v);else if(key=="right_child")cur.right=vals<int>(v);else if(key=="threshold")cur.th=vals<double>(v);else if(key=="leaf_value")cur.leaf=vals<double>(v);else if(key=="decision_type")for(int x:vals<int>(v))if(x!=2)throw runtime_error("unsupported decision type");}if(active)flush();if(t.empty())throw runtime_error("no trees");}
+ double predict(const float*x)const{double s=0;for(auto&j:t)s+=j.predict(x);return logistic?1/(1+exp(-s)):s;}
+};

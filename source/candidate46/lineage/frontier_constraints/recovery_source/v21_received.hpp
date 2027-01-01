@@ -1,0 +1,57 @@
+#pragma once
+#ifdef TL_MATURE_STREAM
+#include "mature_sink.hpp"
+#endif
+#include "selected_owner.hpp"
+#include "source_records.hpp"
+// Source equations from original_v21/duration.cpp and renewal.cpp; only received quote state.
+namespace hgaovl21 {
+using namespace std;
+constexpr int WIDTH=593,POLICIES=38,TARGETS=60;
+inline int sign(int x){return (x>0)-(x<0)+1;}inline int bin(int64_t x){return x==0?0:x<=25?1:x<=100?2:x<=250?3:x<=1000?4:5;}inline int sg(double x,double e){return x<-e?0:x>e?2:1;}
+struct Stat{tl_market::Halving<37> m;void add(int k,int db,int da,int64_t t){m.add(t,k,k/3,clamp(db,-200,200),clamp(da,-200,200));}};
+struct Clock{Stat global;array<Stat,324>ctx{};int oldctx=0,db=0,da=0;int64_t dt=0;double gap=100,sp=20,flow=0,activity=1;tl_continuity::Posterior posterior;double f=0,s=0,v=1,w=1,g=150;int state=0;int64_t sweep=-1;bool started=false;tl_continuity::EMA<3> clock98;tl_continuity::EMA<2> clock97,clock90,clock995;void add(const Q&now,const Q*old){if(now.t>=sweep){sweep=tl_minute::next_cutoff(now.t);global.m.expire(now.t);for(auto&x:ctx)if(!x.m.b.empty())x.m.expire(now.t);}if(old&&now.t-old->t>tl_continuity::horizon){old=nullptr;started=false;oldctx=0;gap=100;sp=20;flow=0;activity=1;f=s=0;v=w=1;g=150;}
+ if(!old)posterior.expire(now.t);
+ if(!started){clock98.seed(now.t,{100,20,150});clock97.seed(now.t,{0,1});clock90.seed(now.t,{0,1});clock995.seed(now.t,{0,1});started=true;}
+int mark=4;db=da=0;dt=0;int delta=0;if(old){db=now.b-old->b;da=now.a-old->a;dt=now.t-old->t;if(dt<0)throw runtime_error("V21 clock");delta=db+da;int k=3*bin(dt)+sign(delta);global.add(k,db,da,now.t);ctx[oldctx].add(k,db,da,now.t);mark=3*sign(db)+sign(da);clock98.add(now.t,.02,{double(min<int64_t>(dt,2000)),double(now.a-now.b),double(min<int64_t>(2000,dt))});gap=clock98.get(0,100);sp=clock98.get(1,20);g=clock98.get(2,150);
+ clock97.add(now.t,.03,{double(delta),double(abs(delta))});flow=clock97.get(0);activity=clock97.get(1,1);
+ array<double,4> likelihood{};for(int h=0;h<4;h++){bool fast=h>=2,up=h%2;double ld=fast?(dt<=100?.78:.22):(dt<=100?.32:.68);int sign_delta=sign(delta);double lm=sign_delta==1?.12:((sign_delta==2)==up?.51:.37);likelihood[h]=ld*lm;}posterior.add(now.t,likelihood);
+ clock90.add(now.t,.1,{double(delta),double(abs(delta))});f=clock90.get(0);v=clock90.get(1,1);clock995.add(now.t,.005,{double(delta),double(abs(delta))});s=clock995.get(0);w=clock995.get(1,1);}int gb=dt<=25?0:dt<=100?1:dt<=250?2:3;int sb=now.a-now.b<.85*sp?0:now.a-now.b>1.2*sp?2:1;int dr=flow<-.08*activity?0:flow>.08*activity?2:1;oldctx=(((mark*4+gb)*3+sb)*3+dr);int spread=now.a-now.b;int a=spread<=19?0:spread<=30?1:2,b=sg(f,.12*v),c=sg(s,.08*w),d=g<=130?0:g<=240?1:2,e=sg(delta,0),h=int((now.t/3600000%24)/6);state=(((((a*3+b)*3+d)*3+e)*3+c)*4+h);}
+ void emit(float*x,int64_t now){global.m.expire(now);ctx[oldctx].m.expire(now);float*p=x;const auto&a=ctx[oldctx].m.v;const auto&g=global.m.v;for(int k=0;k<18;k++)*p++=(g[k]+1)/(g[36]+18);for(int k=0;k<18;k++)*p++=(a[k]+30*(g[k]+1)/(g[36]+18))/(a[36]+30);for(int k=0;k<6;k++){*p++=asinh((a[18+k]+8*g[18+k]/(g[30+k]+1))/(a[30+k]+8));*p++=asinh((a[24+k]+8*g[24+k]/(g[30+k]+1))/(a[30+k]+8));}for(auto v:posterior.p)*p++=v;*p++=log1p(gap)/8;*p++=log1p(sp)/5;*p++=flow/(1+activity);*p++=log1p(activity)/5;*p++=log1p(dt)/10;*p++=asinh(db/(1+sp));*p++=asinh(da/(1+sp));*p++=log1p(a[36])/10;if(p!=x+60)throw runtime_error("V21 width");}
+};
+using FrameFn=int(*)(int,int,int,int,int,int,const int32_t*,const int32_t*,const float*,const float*,const float*,double*,int32_t*,float*);
+using TargetFn=int(*)(const float*,float*);
+struct Record{int prior_id=-1,origin=-1,d=-1,f=-1,k=0,m=0,pop=-1,mask=0,eligible=0,mature=-1;array<int32_t,2>p{};
+#ifdef TL_MATURE_STREAM
+ static constexpr size_t retained_width=WIDTH,basis_offset=240;
+#else
+ static constexpr size_t retained_width=166,basis_offset=0;
+#endif
+ array<double,retained_width>x{};array<int32_t,POLICIES>offer{},admit{};array<float,POLICIES>priority{};array<float,TARGETS>y{};};
+class Connection{Clock clock;int month=-1,received=-1;size_t processed=0,settled=0;FrameFn frame=nullptr;TargetFn target=nullptr;tl_source_records::Sequence<Record> rows;tl_source_records::Sequence<int> own;int64_t next_selected_prune=0;tl_reuse::Map<int,int>record_by_prior,record_by_origin;array<array<int64_t,3>,POLICIES>slots{};tl_expiry::Selected<POLICIES> selected;
+public:
+ bool enabled()const{return frame!=nullptr;}void bind(FrameFn a,TargetFn b){if(!a||!b||frame||received>=0)throw logic_error("V21 bind");frame=a;target=b;}
+ void observe(const Q*q,int j,hgaovl20::Connection&prior,const hgaovl17::Connection&regparent,const hgaovl18::Connection&pathparent,hgaovl12::Evidence&evidence,int m,const SourceQuoteView&monthq){if(!frame)return;if(received>=0&&j!=received+1)throw logic_error("V21 frontier");received=j;if(m!=month){month=m;clock=Clock{};for(auto&s:slots)s.fill(-1);selected.clear();}size_t first=rows.size();const size_t previous_processed=processed;array<double,WIDTH> current_frame;while(processed<prior.count(false)){int index=processed++;const auto&a=prior.source_frame(index);if(a.f!=j)throw logic_error("V21 stage frontier");if(a.k==2||(a.k==1&&a.p[0]<0&&a.p[1]<0))continue;if(monthq.empty())throw logic_error("V21 missing quote prefix");size_t id=rows.size();Record&r=rows.emplace_back();r.origin=a.origin;r.d=a.d;r.f=a.f;r.k=a.k;r.m=a.m;r.pop=a.pop;r.mask=a.mask;r.eligible=a.eligible;r.p=a.p;r.y.fill(numeric_limits<float>::quiet_NaN());array<float,60>du{};array<float,84>reg{};array<float,96>morph{};array<int32_t,2>r131{-1,-1};if(r.k==0){clock.emit(du.data(),q[j-1].t);auto p=regparent.source_frame(r.origin);if(!p)throw logic_error("V21 origin");reg=p->regime;evidence.morphology(monthq,int(monthq.size())-1,r.d,morph.data(),hgaovl18::feature);r131={a.admit[3],a.admit[23]};r.y[56]=bin(q[j].t-q[j-1].t)*3+sign(q[j].b+q[j].a-q[j-1].b-q[j-1].a);}else{du.fill(numeric_limits<float>::quiet_NaN());reg.fill(numeric_limits<float>::quiet_NaN());morph.fill(numeric_limits<float>::quiet_NaN());}if(!frame(r.m,r.origin,r.k,clock.state,r.eligible,r.pop,r.p.data(),r131.data(),du.data(),reg.data(),morph.data(),current_frame.data(),r.offer.data(),r.priority.data()))throw logic_error("V21 frame");if constexpr(Record::retained_width==WIDTH)copy(current_frame.begin(),current_frame.end(),r.x.begin());else copy_n(current_frame.begin()+240,166,r.x.begin());r.admit.fill(-1);r.prior_id=index;
+#ifdef TL_MATURE_STREAM
+ record_by_prior[index]=id;
+#endif
+ if(r.k==0)record_by_origin[r.origin]=id;}
+ if(processed!=previous_processed)prior.release_through(processed);
+ if(first<rows.size())for(int v=0;v<POLICIES;v++){auto&s=slots[v];auto it=min_element(s.begin(),s.end());if(*it>=q[j-1].t)continue;int best=-1;float val=-numeric_limits<float>::infinity();for(size_t i=first;i<rows.size();i++){auto&r=rows[i];if(r.eligible&&r.offer[v]>=0&&!selected.contains(r.origin,v)&&r.priority[v]>val){best=i;val=r.priority[v];}}if(best<0)continue;auto&r=rows[best];r.admit[v]=r.offer[v];selected.insert(r.origin,v);*it=q[j].t+30000;}
+ clock.add(q[j],monthq.empty()?nullptr:&monthq.back());
+#ifdef TL_MATURE_STREAM
+ while(settled<prior.count(true)){int k=prior.source_mature(settled++);auto it=record_by_prior.find(k);if(it==record_by_prior.end())continue;const auto&a=prior.source_frame(k);auto&r=rows[it->second];if(a.mature!=j)throw logic_error("V21 maturity frontier");if(r.k==0){auto p=pathparent.source_frame(r.origin);if(!p||p->mature<0)throw logic_error("V21 path witness");copy(p->y.begin(),p->y.end(),r.y.begin());if(!target(p->y.data(),r.y.data()+24))throw logic_error("V21 payload");}r.y[57]=a.y[0];r.y[58]=a.y[1];r.y[59]=a.y[2];r.mature=j;
+#ifdef TL_MATURE_STREAM
+tl_mature::send(21,0,r.origin,r.d,r.f,r.k,r.m,j,q[r.d].t,q[r.f].t,q[j].t,r.pop,r.x,r.p,r.offer,r.admit,r.priority,r.y,r.mask,r.eligible);
+#endif
+own.push_back(it->second);}
+#endif
+ }
+ bool observed_basis(int origin,float*x)const{auto it=record_by_origin.find(origin);if(it==record_by_origin.end())return false;const auto&r=rows[it->second];for(int k=0;k<166;k++)x[k]=r.x[Record::basis_offset+k];return true;}
+ bool observed_target(int side,const float*raw,const int32_t*cols,float*out)const{array<float,24>y;y.fill(numeric_limits<float>::quiet_NaN());copy(raw,raw+12,y.begin()+12*side);array<float,32>p{};if(!target||!target(y.data(),p.data()))return false;for(int k=0;k<13;k++)out[k]=p[cols[k]];return true;}
+ void retire(const Q*q,int64_t stable){while(!rows.empty()){const auto&r=rows.front();if(stable-q[r.f].t<=120000)break;record_by_prior.erase(r.prior_id);if(r.k==0)record_by_origin.erase(r.origin);rows.pop_front();}while(!own.empty()&&!rows.contains(own.front()))own.pop_front();if(stable>=next_selected_prune){next_selected_prune=stable+1000;selected.expire(q,stable);}}
+ void report()const{size_t ids=selected.memberships();fprintf(stderr,"COOPERATIVE_V21 issued=%zu mature=%zu resident=%zu peak=%zu teachers_resident=%zu selected_resident=%zu row_bytes=%zu\n",rows.size(),own.size(),rows.resident(),rows.peak,own.resident(),ids,sizeof(Record));}
+ size_t count(bool m)const{return m?own.size():rows.size();}
+ bool read(bool mat,int k,int64_t c,int64_t*m,double*x,int32_t*o,float*pr,float*y,int32_t*p)const{if(!frame||k<0||size_t(k)>=count(mat)||c>received||c<0||!m||!x||!o||!pr||!y||!p)return false;if(mat&&!own.contains(k))return false;size_t id=mat?size_t(own[k]):size_t(k);if(!rows.contains(id))return false;const auto&r=rows[id];if constexpr(Record::retained_width!=WIDTH)return false;if(r.f>c||(mat&&(r.mature<0||r.mature>=c)))return false;m[0]=r.origin;m[1]=r.d;m[2]=r.f;m[3]=r.k;m[4]=r.mature>=0&&r.mature<c?r.mature:-1;m[5]=r.pop;m[6]=r.mask;m[7]=r.m;m[8]=r.eligible;copy(r.x.begin(),r.x.end(),x);copy(r.offer.begin(),r.offer.end(),o);copy(r.admit.begin(),r.admit.end(),o+POLICIES);copy(r.priority.begin(),r.priority.end(),pr);copy(r.p.begin(),r.p.end(),p);if(m[4]>=0)copy(r.y.begin(),r.y.end(),y);else fill(y,y+TARGETS,numeric_limits<float>::quiet_NaN());return true;}
+};
+}

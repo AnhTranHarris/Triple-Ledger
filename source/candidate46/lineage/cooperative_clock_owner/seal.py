@@ -1,0 +1,22 @@
+from pathlib import Path
+import hashlib,json
+b=Path(__file__).resolve().parents[2];p=b/'manifest.json';m=json.loads(p.read_text())
+def sha(x):
+ with x.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+# Refresh only changed build artifact pins. The original runtime, source tape
+# and frozen fitted banks remain independently pinned by the parent.
+c=b/'lineage/upstream_redesign/owner_catalog.json';d=json.loads(c.read_text())
+for bank in d['bundles']:
+ for k in list(bank['lineage_pins']):
+  if k in ('single_execution_owner/owner.so','native_source_graph/source_graph.so'):bank['lineage_pins'][k]=sha(b/'lineage'/k)
+c.write_text(json.dumps(d,indent=2)+'\n')
+g=b/'lineage/native_source_graph/MANIFEST.sha256'
+g.write_text(''.join(sha(g.parent/line.split(maxsplit=1)[1])+'  '+line.split(maxsplit=1)[1]+'\n' for line in g.read_text().splitlines()))
+m['checkpoint']='cooperative_clock_owner_20261224'
+r=b/'receipts/cooperative_clock_owner_receipt.json'
+m['candidate_status']='cooperative_clock_qc_pending' if not r.exists() else 'research_candidate_unpromoted'
+m['validation']={'status':m['candidate_status'],'promotion':False,'walk_forward':'unproven','mt5':'unqualified','full_population':'pending'}
+if r.exists():m['validation']['receipt']=str(r.relative_to(b))
+m['cooperative_clock_contract']={'parent_commit':'372c81bc66a494b22437fe4a933c6d3ae3019139','parent_archive_sha256':'672daaddc67bd36ab0956187f347e5a304ff824b3fb7cb6d12a7d53c85a0ecbf','target_qps':300000,'intermediate_qps':30000,'trade_ledger_ttl_ms':120000,'quote_cap':1200,'normal_benchmark':550,'model_weights_changed':False,'training_performed':False,'default_source_plane':'full-pretraining','no_promotion':True}
+m['files']={str(f.relative_to(b)):sha(f) for f in sorted(b.rglob('*')) if f.is_file() and f!=p and '__pycache__' not in f.parts}
+p.write_text(json.dumps(m,indent=2)+'\n')
